@@ -11,12 +11,19 @@ import numpy as np
 import robodm
 
 try:
-    from lerobot.common.constants import HF_LEROBOT_HOME
-    from lerobot.common.datasets.lerobot_dataset import LeRobotDataset
+    # LeRobot >= 0.4 moved these out of `lerobot.common`
+    from lerobot.datasets.lerobot_dataset import LeRobotDataset
+    from lerobot.utils.constants import HF_LEROBOT_HOME
 
     LEROBOT_AVAILABLE = True
 except ImportError:
-    LEROBOT_AVAILABLE = False
+    try:
+        from lerobot.common.constants import HF_LEROBOT_HOME
+        from lerobot.common.datasets.lerobot_dataset import LeRobotDataset
+
+        LEROBOT_AVAILABLE = True
+    except ImportError:
+        LEROBOT_AVAILABLE = False
 from loguru import logger
 
 from ._formatter import Formatter
