@@ -14,7 +14,7 @@ from enum import Enum, auto
 import numpy as np
 from loguru import logger
 
-# Linux input-event codes for letters and digits (linux/input-event-codes.h). Defined
+# Linux input-event codes for letters, digits and a few named keys (linux/input-event-codes.h). Defined
 # here so configs can bind buttons by character without depending on evdev being
 # installed on the machine reading the config.
 _KEYCODES = {
@@ -22,6 +22,7 @@ _KEYCODES = {
     "j": 36, "k": 37, "l": 38, "m": 50, "n": 49, "o": 24, "p": 25, "q": 16, "r": 19,
     "s": 31, "t": 20, "u": 22, "v": 47, "w": 17, "x": 45, "y": 21, "z": 44,
     "1": 2, "2": 3, "3": 4, "4": 5, "5": 6, "6": 7, "7": 8, "8": 9, "9": 10, "0": 11,
+    "esc": 1, "enter": 28, "space": 57, "up": 103, "left": 105, "right": 106, "down": 108,
 }  # fmt: skip
 
 

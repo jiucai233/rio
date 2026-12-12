@@ -14,7 +14,7 @@ from ..cfg.node import NodeCfg
 from ..embodiments.base import EmbodimentType
 
 # Modules that live in the `rio` package; every other module is sourced from `rio_hw`.
-_RIO_PACKAGE_MODULES = {"policies", "visualization", "data"}
+_RIO_PACKAGE_MODULES = {"policies", "visualization", "data", "control"}
 
 
 def _resolve_module(field_name):
