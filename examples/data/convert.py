@@ -5,7 +5,75 @@ import shutil
 import sys
 from pathlib import Path
 
+import numpy as np
 from loguru import logger
+
+SO101_JOINT_NAMES = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
+
+
+def _so101_video(height: int = 480, width: int = 640) -> dict:
+    return {"dtype": "video", "shape": (height, width, 3), "names": ["height", "width", "channels"]}
+
+
+# SO-101 single arm (examples/cfg/so101_feeding.py) to LeRobot's standard SO-101 keys.
+# Units stay as recorded by RIO: joints in radians, gripper normalized to [0, 1].
+SO101_FEATURE_MAPPING = {
+    "observation/cameras/front/rgb": "observation.images.front",
+    "observation/cameras/wrist/rgb": "observation.images.wrist",
+    "observation/proprio": "observation.state",
+    "action": "action",
+}
+SO101_FEATURES = {
+    "observation.images.front": _so101_video(),
+    "observation.images.wrist": _so101_video(),
+    "observation.state": {"dtype": "float32", "shape": (6,), "names": SO101_JOINT_NAMES},
+    "action": {"dtype": "float32", "shape": (6,), "names": SO101_JOINT_NAMES},
+}
+
+
+def fill_nan(values: np.ndarray, name: str) -> np.ndarray:
+    """Replace NaN in a (frames, dims) array with the nearest earlier valid value per dim.
+
+    A failed servo read is recorded as NaN (e.g. the SO-101 gripper under overload), and
+    a single NaN turns LeRobot's normalization statistics into NaN. NaNs before the first
+    valid value take the first valid value; a dim that is NaN throughout becomes 0.
+
+    Args:
+        values: Per-frame values of one feature for a whole episode.
+        name: Feature name, used in the warning.
+
+    Returns:
+        The values with NaNs filled.
+    """
+    values = np.asarray(values, dtype=np.float32)
+    mask = np.isnan(values)
+    if not mask.any():
+        return values
+    logger.warning(f"{name}: filling NaN in {int(mask.any(axis=-1).sum())} of {len(values)} frames")
+    values = values.copy()
+    for dim in np.flatnonzero(mask.any(axis=0)):
+        column = values[:, dim]
+        valid = np.flatnonzero(~np.isnan(column))
+        if len(valid) == 0:
+            column[:] = 0.0
+            continue
+        # Index of the latest valid frame at or before each frame (first valid before it).
+        source = valid[np.clip(np.searchsorted(valid, np.arange(len(column)), side="right") - 1, 0, None)]
+        values[:, dim] = column[source]
+    return values
+
+
+def _nan_filling_formatter(base):
+    """Subclass a formatter so each episode's state and action are NaN-free before writing."""
+
+    class NanFillingFormatter(base):
+        def _enhance_trajectory_data(self, trajectory_data: dict) -> dict:
+            for key in ("observation/proprio", "action"):
+                if key in trajectory_data:
+                    trajectory_data[key] = fill_nan(trajectory_data[key], key)
+            return super()._enhance_trajectory_data(trajectory_data)
+
+    return NanFillingFormatter
 
 
 def convert_to_lerobot(
@@ -16,6 +84,7 @@ def convert_to_lerobot(
     robot_type: str,
     repo_id: str,
     verbose: bool,
+    mapping: str = "droid",
 ):
     """Convert robodm dataset to LeRobot format.
 
@@ -56,6 +125,11 @@ def convert_to_lerobot(
         "action": "actions",
         "prompt": "prompt",
     }
+    features = None
+    if mapping == "so101":
+        feature_mapping = SO101_FEATURE_MAPPING
+        features = SO101_FEATURES
+        LeRobotFormatter = _nan_filling_formatter(LeRobotFormatter)
 
     formatter = LeRobotFormatter(
         robodm_path=robodm_path,
@@ -65,6 +139,7 @@ def convert_to_lerobot(
         robot_type=robot_type,
         task=task,
         verbose=verbose,
+        features=features,
         feature_mapping=feature_mapping,
         feature_transforms=None,
         only_mapped_keys=True,
@@ -170,6 +245,14 @@ def main():
     )
 
     parser.add_argument(
+        "--mapping",
+        type=str,
+        choices=["droid", "so101"],
+        default="droid",
+        help="Feature mapping preset for LeRobot format",
+    )
+
+    parser.add_argument(
         "--dataset-name",
         type=str,
         default="droid",
@@ -228,6 +311,7 @@ def main():
             robot_type=args.robot_type,
             repo_id=repo_id,
             verbose=args.verbose,
+            mapping=args.mapping,
         )
 
         # Show summary
