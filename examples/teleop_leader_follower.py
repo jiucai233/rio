@@ -77,6 +77,13 @@ def teleop_leader_follower(args, env, teleop, teleop2=None, buttons=None, visual
     try:
         while True:
             t_cycle_end = t_start + (it + 1) * dt
+            # A stall (e.g. a servo bus hiccup) would otherwise leave every later command
+            # targeting the past, which the arm rejects; skip the missed cycles instead.
+            if time.now() > t_cycle_end:
+                skipped = int((time.now() - t_start) / dt) - it
+                logger.warning(f"Control loop fell behind, skipping {skipped} cycle(s)")
+                it += skipped
+                t_cycle_end = t_start + (it + 1) * dt
             t_sample = t_cycle_end - command_latency
             t_cmd_target = t_cycle_end + dt
 
