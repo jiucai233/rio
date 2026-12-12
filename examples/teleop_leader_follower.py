@@ -1,4 +1,9 @@
 import multiprocessing as mp
+import queue
+import shutil
+import subprocess
+import sys
+import threading
 from contextlib import nullcontext
 
 import numpy as np
@@ -40,6 +45,48 @@ DEFAULT_BINDINGS = {
 }
 
 
+def stdin_commands():
+    """Read recording commands from the terminal on a background thread.
+
+    Enter toggles an episode (start, or stop and save); `d` then Enter discards the
+    last saved episode. Used when no button node is available, e.g. on macOS where
+    EvdevKeyboard does not work.
+
+    Returns:
+        A function returning the commands entered since its previous call.
+    """
+    pending: queue.SimpleQueue[Command] = queue.SimpleQueue()
+
+    def read():
+        for line in sys.stdin:
+            discard = line.strip().lower() == "d"
+            pending.put(Command.DISCARD_LAST if discard else Command.TOGGLE_EPISODE)
+
+    threading.Thread(target=read, daemon=True).start()
+
+    def poll() -> list[Command]:
+        commands = []
+        while not pending.empty():
+            commands.append(pending.get())
+        return commands
+
+    return poll
+
+
+# Spoken on each recording state change, so the operator need not watch the terminal.
+STATE_PROMPTS = {
+    RecordingSession.State.RECORDING: "Recording",
+    RecordingSession.State.SAVING: "Saving, hold still",
+    RecordingSession.State.IDLE: "Ready",
+}
+
+
+def say(text: str) -> None:
+    """Speak a short prompt without blocking, where a speech command exists (macOS `say`)."""
+    if shutil.which("say"):
+        subprocess.Popen(["say", text], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def teleop_leader_follower(args, env, teleop, teleop2=None, buttons=None, visualizer=None):
     """Unified leader-follower teleoperation loop for single or bimanual arms."""
     primary_arm = getattr(env.robot, "arm", None) or getattr(env.robot, "arm1", None)
@@ -54,16 +101,26 @@ def teleop_leader_follower(args, env, teleop, teleop2=None, buttons=None, visual
         check_alignment(teleop.get_state()["joint_q"], arm_target_joint_q)
 
     session = RecordingSession(env.recorder)
-    poller = ButtonPoller(buttons, resolve_bindings(args, DEFAULT_BINDINGS, "button_bindings"))
+    bindings = resolve_bindings(args, DEFAULT_BINDINGS, "button_bindings")
+    poller = ButtonPoller(buttons, bindings)
+    play_sounds = getattr(args, "play_sounds", False)
 
     if buttons is not None:
+        keys = {command: key for key, command in bindings.items()}
         print(f"\nInstruction: {args.instruction}")
-        print("Teleoperation is live. Use the buttons to control recording; Ctrl-C to exit.")
+        print("Teleoperation is live. Ctrl-C to exit.")
+        if Command.TOGGLE_EPISODE in keys:
+            print(f"  [{keys[Command.TOGGLE_EPISODE]}]  start an episode / stop and save it")
+        if Command.DISCARD_LAST in keys:
+            print(f"  [{keys[Command.DISCARD_LAST]}]  while recording: drop this take; between episodes: delete the last one")
+        poll_commands = poller.poll
     else:
-        # Without buttons there is nothing to start or stop an episode, so record the
-        # whole session as one trajectory and save it on exit.
+        # Without buttons, the terminal drives recording so several episodes can be
+        # recorded in one run.
         input(f"Instruction: {args.instruction}\nPress Enter to start")
         session.handle(Command.TOGGLE_EPISODE)
+        print("Enter: stop and save / start next episode;  d + Enter: discard last;  Ctrl-C: exit")
+        poll_commands = stdin_commands()
     time.sleep(getattr(args, "startup_delay", 0.0))
 
     freq = args.freq
@@ -73,6 +130,10 @@ def teleop_leader_follower(args, env, teleop, teleop2=None, buttons=None, visual
     it = 0
     env.set_start_time(t_start)
     env.set_instruction(args.instruction)
+    last_state = session.state
+    discard_pending = False
+    if play_sounds:
+        say(STATE_PROMPTS[last_state])
 
     try:
         while True:
@@ -89,10 +150,21 @@ def teleop_leader_follower(args, env, teleop, teleop2=None, buttons=None, visual
 
             time.precise_wait(t_sample)
 
-            # Apply operator commands from the physical buttons
-            for command in poller.poll():
-                session.handle(command)
+            # Apply operator commands from the buttons or the terminal
+            for command in poll_commands():
+                if command is Command.DISCARD_LAST and session.is_recording:
+                    # Re-record, as in LeRobot: end this take now and delete it once saved.
+                    session.handle(Command.TOGGLE_EPISODE)
+                    discard_pending = True
+                else:
+                    session.handle(command)
             session.refresh()
+            if discard_pending and session.state is RecordingSession.State.IDLE:
+                session.handle(Command.DISCARD_LAST)
+                discard_pending = False
+            if play_sounds and session.state is not last_state:
+                say(STATE_PROMPTS[session.state])
+            last_state = session.state
 
             # Skip control while recorder is actively saving
             if env.recorder and env.recorder.get_state().get("is_saving", False):
