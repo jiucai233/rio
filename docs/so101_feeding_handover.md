@@ -1,6 +1,6 @@
 # SO-101 喂零食任务：交接文档
 
-> 写于 2026-12-12，macOS 阶段结束、转到 Linux 继续开发时。
+> 更新于 2026-12-12。主要开发平台是 **macOS**（Linux 虚拟机的 USB 直通会让控制频率和相机都不稳定，暂时不用）。
 > 分支：`so101-feeding`（基于 `main`，fork `jiucai233/rio`）。
 
 ## 1. 任务定义
@@ -20,51 +20,58 @@ SO-101 从桌上抓起一块零食，送到人嘴前 3–5 cm 处停住；人凑
 | `fix(teleop)` | `examples/teleop_leader_follower.py` | 控制循环卡住之后跳过错过的周期，不再因为 `target_time > now` 断言失败而崩溃 |
 | `feat(examples)` | `examples/cfg/so101_feeding.py`、`examples/cfg/__init__.py` | 工作站配置 `SO101FeedingStation` |
 | `feat(examples)` | `examples/align_cameras.py` | 相机对齐工具：保存参考图，以后每次录之前对比画面有没有偏移 |
+| `feat(control)` | `rio/control/pynput_keyboard.py`、`rio/control/buttons.py`、`rio/control/__init__.py`、`rio/envs/factory.py` | macOS 键盘节点 `PynputKeyboard`；按键表加了方向键等 |
+| `feat(teleop)` | `examples/teleop_leader_follower.py` | 没有按键节点时用终端控制；录制中按"删除"键就是重录；语音提示 |
+| `feat(examples)` | `examples/cfg/so101_feeding.py` | 根据系统自动选键盘节点（macOS 用 `PynputKeyboard`，Linux 用 `EvdevKeyboard`），绑定方向键，打开语音提示 |
 
-其他：
+为什么要加 macOS 键盘节点：原版 RIO 要连续录制，靠的是按键读取 `ButtonPoller`，它需要节点提供每个键的按下次数 `press_count`。原版只有 `EvdevKeyboard` 提供，而它依赖 Linux 的 evdev，所以原版在 macOS 上只能"运行一次录一条"。`PynputKeyboard` 提供同样格式的 `press_count`，RIO 原来的按键逻辑不用改就能用。
 
-- 本地分支 `mac-recording` 存着 macOS 上的连续录制方案，包括 `PynputKeyboard` 节点、终端回车控制和语音提示。在 Linux 上用不到，**这个分支只在本地，没有推送**，留作参考。
-- 原版 RIO 在 macOS 上做不到连续录制：只有 `EvdevKeyboard` 提供按键计数 `press_count`，而它依赖 Linux 的 evdev。Linux 上直接用原版就行。
+## 3. 环境（macOS）
 
-## 3. Linux 环境搭建
+1. **两个虚拟环境（PyAV 版本冲突，必须分开）：**
+   - `.venv312`：录数据用，Python 3.12，`av` 13.1。RIO 录数据用的 robodm 需要 `av<=13.1.0`；到了 av 15，robodm 编码会退回到原始帧，文件体积暴涨。
+   - `.venv_convert`：转换用，装了 `lerobot[dataset]`、`av` 15.1（带 libsvtav1）、`robodm`、`loguru`，再用 `--no-deps` 装上可编辑模式的 `rio` 和 `rio_hw`。重建时**要在 rio 目录外面执行 `uv pip install`**，否则 rio 的 `pyproject.toml` 里 `[tool.uv] override-dependencies` 会悄悄把 av 锁回 13.1。
+   - 这两个环境已经写进 `.git/info/exclude`，不会被提交。直接用 `.venv312/bin/python` 运行：`uv run` 会去同步 `.venv`，不是这两个环境。
+2. **串口：** `FOLLOWER_PORT` / `LEADER_PORT` 是 macOS 的 `/dev/tty.usbmodem...`。换了 USB 口如果连不上，用 `ls /dev/tty.usbmodem*` 重新查。
+3. **标定文件：** `~/.cache/huggingface/lerobot/calibration/` 下的 `robots/so_follower/follower.json` 和 `teleoperators/so_leader/leader.json`。
+4. **相机：** `serial=0` 是前置相机，`serial=1` 是腕部相机（画面里能看到夹爪），`2` 是 Mac 自带的 FaceTime 相机，没用到。插拔或者重启以后编号可能会变，用 `align_cameras` 看一眼就知道。
+5. **按键权限：** 系统设置 → 隐私与安全性 → **辅助功能**和**输入监控**，把运行终端的那个 App（Antigravity IDE）加进去，然后完全退出 App 再重新打开。没有权限的话，启动约 2 秒后会提示 `key presses are blocked`，自动退回到终端控制。
+6. **Rerun 可视化：** 先 `source .venv312/bin/activate`，否则会找不到 `rerun` 查看器（`Failed to find Rerun Viewer executable in PATH`）。
 
-1. 拉取代码：
-   ```bash
-   git fetch origin && git checkout so101-feeding
-   uv sync
-   ```
-2. **串口：** 用 `ls -l /dev/serial/by-id/` 找到两条臂，把 `examples/cfg/so101_feeding.py` 里的 `FOLLOWER_PORT` / `LEADER_PORT` 改成 by-id 路径，插拔后路径不会变。用户要加入 `dialout` 组：`sudo usermod -aG dialout $USER`，然后重新登录。
-3. **标定文件：** 把 Mac 上的 `~/.cache/huggingface/lerobot/calibration/` 整个目录拷到 Linux 的同一位置，配置里读的是 `robots/so_follower/follower.json` 和 `teleoperators/so_leader/leader.json`。
-4. **相机：** `serial=0/1` 是 OpenCV 的设备编号，在 Linux 上可能对不上，用 `v4l2-ctl --list-devices` 查一下。改完以后运行 `align_cameras` 看画面，确认哪个是 front、哪个是 wrist：wrist 画面里能看到夹爪。
-5. **按键：** 配置里用的是 `EvdevKeyboard`，用户要加入 `input` 组：`sudo usermod -aG input $USER`，然后重新登录。不指定设备时用找到的第一个键盘；要指定的话，在 `buttons_cfg` 里加 `device_name="..."`，候选设备可以用 `uv run python -m rio._scripts.list_input_devices` 列出来。如果打不开键盘，约 2 秒后会退回到"一次运行录一条"的模式：Enter 开始，Ctrl-C 保存。
-6. **转换环境要单独建（PyAV 版本冲突）：**
-   - RIO 录数据用的 robodm 需要 `av<=13.1.0`。到了 av 15，robodm 编码会退回到原始帧，文件体积暴涨。
-   - LeRobot 0.6 需要 `av>=15,<16`，要用到 libsvtav1。
-   - 所以要另外建一个环境，装 `lerobot[dataset]`、`robodm`、`loguru`，再用 `--no-deps` 装上可编辑模式的 `rio` 和 `rio_hw`。**注意要在 rio 目录外面执行 `uv pip install`**，否则 rio 的 `pyproject.toml` 里 `[tool.uv] override-dependencies` 会悄悄把 av 锁回 13.1。
+要换到 Linux 的话：串口改成 `/dev/serial/by-id/...`，用户加入 `dialout` 和 `input` 组，相机编号用 `v4l2-ctl --list-devices` 重新查。键盘节点会自动换成 `EvdevKeyboard`，方向键照样能用。
 
 ## 4. 录数据
 
 ```bash
-STATION=SO101FeedingStation uv run -m examples.align_cameras --save-ref   # 布置定好以后做一次：机械臂在初始姿态，画面里没人
-STATION=SO101FeedingStation uv run -m examples.align_cameras              # 每次录之前检查相机有没有动
-STATION=SO101FeedingStation uv run -m examples.teleop_leader_follower     # 加 --recorder None 是只练习、不录
+STATION=SO101FeedingStation .venv312/bin/python -m examples.align_cameras --save-ref   # 布置定好以后做一次：机械臂在初始姿态，画面里没人
+STATION=SO101FeedingStation .venv312/bin/python -m examples.align_cameras              # 每次录之前检查相机有没有动
+STATION=SO101FeedingStation .venv312/bin/python -m examples.teleop_leader_follower     # 加 --recorder None 是只练习、不录
 ```
 
-- 按键：`a` 开始，再按一次 `a` 停止并保存；`c` 删除上一条，只能在两条之间用；Ctrl-C 退出。
-- **保存的时候从臂会停住，主臂不要动。** 等状态横幅从黄色 SAVING 变回白色 IDLE 再动；否则保存一结束，从臂会直接跳到主臂的位置，旁边就是人脸。
-- 每条的流程：先摆好场景 → `a` → 抓零食 → 抬起 → 送到嘴前 3–5 cm → 人取走（夹爪策略见第 1 节） → 回到初始姿态，停 1 秒 → `a` → 等 IDLE 以后再重新摆场景。
+| 按键 | 作用 |
+|---|---|
+| **→** | 开始录一条；再按一次，停止并保存 |
+| **←**（录制中） | 这条不要了：结束后自动删掉 |
+| **←**（两条之间） | 删除上一条已经保存的 |
+| Ctrl-C | 退出；正在录的话，会先把这条存下来 |
+
+- 按键在哪个窗口都能生效，所以可以一直看着可视化窗口操作。也正因为这样，录数据时别把文本编辑器放在前台，方向键会挪动那里的光标。
+- 退回到终端控制时：Enter 开始，再按 Enter 停止并保存；输入 `d` 再回车，删除上一条。
+- 语音提示："Recording" 是在录，"Saving, hold still" 是在保存，"Ready" 是可以录下一条了。
+- **保存的时候从臂会停住，主臂不要动。** 听到 "Ready"（横幅从黄色 SAVING 变回白色 IDLE）再动；否则保存一结束，从臂会直接跳到主臂的位置，旁边就是人脸。也要等 "Ready" 再按 Ctrl-C 退出。
+- 每条的流程：先摆好场景 → **→** → 抓零食 → 抬起 → 送到嘴前 3–5 cm → 人取走（夹爪策略见第 1 节） → 回到初始姿态，停 1 秒 → **→** → 等 "Ready" 以后再重新摆场景。
 - 规范：
   - 每条 12–25 秒；开头别空等，结尾一定要回到初始姿态。
-  - 操作者不能出现在两个相机的画面里。两个相机都朝着人，所以操作者要坐在前置相机那一侧。
+  - 操作者不能出现在两个相机的画面里。两个相机都朝着人，所以操作者和主臂要放在前置相机那一侧。
   - 场景要有变化：零食按 3×3 格子换位置，人头的位置稍微变一变，可以换几种零食。
   - 做法要一致：同样的顺序，同样的路线风格，停在同样的距离。
 - 数量：先录约 50 条，其中约 45 条覆盖 3×3 格子，另外约 5 条演示失败后怎么补救。
-- 目录：`data/so101_feeding_v1/`。不要的移到 `rejected/` 子目录，转换器不会读子目录。评估用的数据另外放到 `data/so101_feeding_v1_eval/`。
+- 目录：录完的数据在 `data/so101_feeding/`（配置里的 `recorder_cfg.path`），一批录完后改名为 `data/so101_feeding_v1/`。不要的移到 `rejected/` 子目录，转换器不会读子目录。评估用的数据另外放到 `data/so101_feeding_v1_eval/`。
 
 ## 5. 转换为 LeRobot
 
 ```bash
-<转换环境>/bin/python -m examples.data.convert \
+.venv_convert/bin/python -m examples.data.convert \
   -i data/so101_feeding_v1 -o <输出目录> \
   --repo-id local/so101_feeding_v1 --mapping so101 \
   --robot-type so101_follower --task "feed the nut"
@@ -93,12 +100,12 @@ lerobot-train --dataset.repo_id=local/so101_feeding_v1 --dataset.root=<输出目
 | 相机帧率低 | 光线暗时实际只有 16–21 fps，30 Hz 录下来有 11–32% 是重复帧 | 加灯以后再测 |
 | 保存时被打断 | 保存过程中杀掉进程，会留下 `.vla.temp`（完整的原始数据）和一个残缺的 `.vla` | 一定要等 IDLE 再退出；残留的文件直接删 |
 | Rerun 找不到查看器 | `Failed to find Rerun Viewer executable in PATH` | 先激活虚拟环境，或者不加 `--visualizer` |
-| **舵机 Phase 寄存器** | RIO 连接时会把舵机 Phase（地址 18）改成 0 | 这两条臂回到 LeRobot 上用之前，**必须先还原**：从臂 1–6 号都是 12；主臂依次是 76, 12, 76, 76, 76, 76。备份在 Mac 的 `~/.cache/huggingface/lerobot/calibration_backup_20261210/phase_original.txt`。还原脚本还没写 |
+| **舵机 Phase 寄存器** | RIO 连接时会把舵机 Phase（地址 18）改成 0 | 这两条臂回到 LeRobot 上用之前，**必须先还原**：从臂 1–6 号都是 12；主臂依次是 76, 12, 76, 76, 76, 76。备份在 `~/.cache/huggingface/lerobot/calibration_backup_20261210/phase_original.txt`。还原脚本还没写 |
 
 ## 8. 待办
 
 - [ ] 定下嘴边的夹爪策略（第 1 节）
-- [ ] 在 Linux 上改串口和相机编号，加好 `dialout` / `input` 组
+- [ ] 给终端所在的 App 开辅助功能和输入监控权限，在真机上试一遍方向键录制
 - [ ] 定好布置，运行 `align_cameras --save-ref`
 - [ ] 加灯，重新测相机帧率
 - [ ] 正式录 v1（约 50 条）→ 转换 → 训练 ACT
